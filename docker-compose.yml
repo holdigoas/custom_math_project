@@ -15,6 +15,8 @@ services:
     build: ./go-first-api
     env_file:
       - ./go-first-api/.env
+    environment:
+      NODE_API_URL: http://node-second-api:3001
     ports:
       - "3000:3000"
     depends_on:
@@ -22,6 +24,25 @@ services:
         condition: service_healthy
     healthcheck:
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:3000/home" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  frontend:
+    build: ./math-frontend
+    env_file:
+      - ./math-frontend/.env
+    environment:
+      GO_API_URL: http://go-first-api:3000
+    ports:
+      - "8080:8080"
+    depends_on:
+      go-first-api:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:8080/" ]
       interval: 10s
       timeout: 3s
       retries: 5

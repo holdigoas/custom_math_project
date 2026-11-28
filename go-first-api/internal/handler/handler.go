@@ -39,7 +39,7 @@ type ErrorResponse struct {
 type QRResponse struct {
 	Q          [][]float64        `json:"q"`
 	R          [][]float64        `json:"r"`
-	Statistics *client.Statistics `json:"Statistics"`
+	Statistics *client.Statistics `json:"statistics"`
 }
 
 // estructura respuesta API node

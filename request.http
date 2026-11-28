@@ -1,6 +1,16 @@
+### Login para consumir apis
+POST http://localhost:3000/auth/login
+Content-Type: application/json
+
+{ 
+    "username": "admin",
+    "password":"miclave1234"
+}
+
 ### Generar QR de matriz rectangular 2 x 3
 POST http://localhost:3000/api/v1/qr
 Content-Type: application/json
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpbnRlcnNlZ3Vyby1nby1hcGkiLCJzdWIiOiJhZG1pbiIsImV4cCI6MTc5NTgyOTM2MSwiaWF0IjoxNzk1ODI1NzYxfQ.FGOkhVVecDY1ivCO4zom--r0GXrYYH7SiYXuYKgPoaA
 
 {
     "matrix": [
