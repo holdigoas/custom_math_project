@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/gofiber/fiber/v3 v3.6.1
+	github.com/golang-jwt/jwt/v5 v5.3.1
 	gonum.org/v1/gonum v0.17.0
 )
 
