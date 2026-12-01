@@ -21,7 +21,7 @@ export default function App() {
       ) : (
         <>
           <header className="top">
-            <h1>Factorización QR</h1>
+            <h1>Factorización QR HDS</h1>
             <button
               type="button"
               onClick={() => {
