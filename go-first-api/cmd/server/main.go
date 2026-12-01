@@ -45,7 +45,7 @@ func main() {
 
 	// Ruta principal (comprobar que el servidor está activo)
 	app.Get("/home", func(c fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok"})
+		return c.JSON(fiber.Map{"status": "ok", "data": "running"})
 	})
 
 	// Ruta login
