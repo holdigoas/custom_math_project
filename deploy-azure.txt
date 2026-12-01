@@ -1,0 +1,279 @@
+================================================================================
+GUÍA DE DESPLIEGUE EN AZURE CONTAINER APPS (ACA)
+Arquitectura: Microservicios + ACR (ABAC sin Admin) + Managed Identities + CI/CD
+================================================================================
+Este archivo contiene todos los comandos necesarios para desplegar el monorepo
+en Azure Container Apps desde cero, en versiones comentadas POWERSHELL.
+
+ORDEN DE EJECUCIÓN:
+  Fase 0: Prerrequisitos (CLI, Login, Extensión, Proveedores)
+  Fase 1: Variables globales (editar solo este bloque)
+  Fase 2: Grupo de recursos, Log Analytics (con tope de costo) y ACR con ABAC
+  Fase 3: Entorno de Azure Container Apps (ACA Environment)
+  Fase 4: Identidades Administradas, OIDC (GitHub Actions) y Permisos ABAC
+  Fase 5: (Subir imágenes vía CI/CD o Docker) y obtener servidor + tags
+  Fase 6: Creación de los 3 Container Apps
+  Fase 7: Verificación y Troubleshooting
+
+
+# ------------------------------------------------------------------------------
+# FASE 0: PRERREQUISITOS Y PREPARACIÓN DE AZURE CLI
+# ------------------------------------------------------------------------------
+
+az version
+az upgrade --yes
+az login
+az account list --output table
+az extension add --name containerapp --upgrade
+
+az provider register --namespace Microsoft.App --wait
+az provider register --namespace Microsoft.OperationalInsights --wait
+az provider register --namespace Microsoft.ContainerRegistry --wait
+az provider register --namespace Microsoft.ManagedIdentity --wait
+
+
+# ------------------------------------------------------------------------------
+# FASE 1: VARIABLES GLOBALES (ÚNICO BLOQUE A EDITAR POR PROYECTO)
+# ------------------------------------------------------------------------------
+
+$RESOURCE_GROUP = "mi_proyecto_rg"
+$LOCATION       = "northcentralus"
+$ACR_NAME       = "miproyectoacr"
+$LAW_NAME       = "law-mi-proyecto"
+$ACA_ENV        = "mi-proyecto-env"
+
+$ID_NODE  = "id-node-second-api"
+$ID_GO    = "id-go-first-api"
+$ID_FRONT = "id-math-frontend"
+$ID_CICD  = "id-github-cicd"
+
+$APP_NODE  = "node-second-api"
+$APP_GO    = "go-first-api"
+$APP_FRONT = "math-frontend"
+
+$GITHUB_OWNER  = "tu-usuario-github"
+$GITHUB_REPO   = "custom_math_project"
+$GITHUB_BRANCH = "main"
+
+$JWT_SECRET    = "reemplazar-por-clave-secreta-de-32-caracteres-o-mas"
+$AUTH_USERNAME = "reemplazar-por-usuario"
+$AUTH_PASSWORD = "reemplazar-por-password"
+
+
+# ------------------------------------------------------------------------------
+# FASE 2: GRUPO DE RECURSOS, LOG ANALYTICS (CON TOPE) Y ACR CON ABAC
+# ------------------------------------------------------------------------------
+
+az group create --name "$RESOURCE_GROUP" --location "$LOCATION"
+az configure --defaults group="$RESOURCE_GROUP" location="$LOCATION"
+
+az monitor log-analytics workspace create `
+  --resource-group "$RESOURCE_GROUP" `
+  --workspace-name "$LAW_NAME" `
+  --location "$LOCATION" `
+  --retention-time 30 `
+  --quota 0.1
+
+$LAW_ID = az monitor log-analytics workspace show `
+  --resource-group "$RESOURCE_GROUP" `
+  --workspace-name "$LAW_NAME" `
+  --query "customerId" -o tsv
+
+$LAW_KEY = az monitor log-analytics workspace get-shared-keys `
+  --resource-group "$RESOURCE_GROUP" `
+  --workspace-name "$LAW_NAME" `
+  --query "primarySharedKey" -o tsv
+
+az acr create `
+  --name "$ACR_NAME" `
+  --resource-group "$RESOURCE_GROUP" `
+  --location "$LOCATION" `
+  --sku Basic `
+  --dnl-scope ResourceGroupReuse `
+  --role-assignment-mode rbac-abac
+
+
+# ------------------------------------------------------------------------------
+# FASE 3: ENTORNO DE AZURE CONTAINER APPS (ACA ENVIRONMENT)
+# ------------------------------------------------------------------------------
+
+az containerapp env create `
+  --name "$ACA_ENV" `
+  --resource-group "$RESOURCE_GROUP" `
+  --location "$LOCATION" `
+  --environment-mode WorkloadProfiles `
+  --logs-destination "log-analytics" `
+  --logs-workspace-id "$LAW_ID" `
+  --logs-workspace-key "$LAW_KEY"
+
+
+# ------------------------------------------------------------------------------
+# FASE 4: IDENTIDADES ADMINISTRADAS, OIDC (GITHUB) Y PERMISOS ABAC
+# ------------------------------------------------------------------------------
+
+az identity create --name "$ID_NODE"  --resource-group "$RESOURCE_GROUP"
+az identity create --name "$ID_GO"    --resource-group "$RESOURCE_GROUP"
+az identity create --name "$ID_FRONT" --resource-group "$RESOURCE_GROUP"
+az identity create --name "$ID_CICD"  --resource-group "$RESOURCE_GROUP"
+
+$RG_ID  = az group show --name "$RESOURCE_GROUP" --query "id" -o tsv
+$ACR_ID = az acr show --name "$ACR_NAME" --resource-group "$RESOURCE_GROUP" --query "id" -o tsv
+
+$NODE_PRINCIPAL_ID  = az identity show --name "$ID_NODE"  --resource-group "$RESOURCE_GROUP" --query "principalId" -o tsv
+$GO_PRINCIPAL_ID    = az identity show --name "$ID_GO"    --resource-group "$RESOURCE_GROUP" --query "principalId" -o tsv
+$FRONT_PRINCIPAL_ID = az identity show --name "$ID_FRONT" --resource-group "$RESOURCE_GROUP" --query "principalId" -o tsv
+$CICD_PRINCIPAL_ID  = az identity show --name "$ID_CICD"  --resource-group "$RESOURCE_GROUP" --query "principalId" -o tsv
+
+az identity federated-credential create `
+  --name "github-${GITHUB_REPO}-${GITHUB_BRANCH}" `
+  --identity-name "$ID_CICD" `
+  --resource-group "$RESOURCE_GROUP" `
+  --issuer "https://token.actions.githubusercontent.com" `
+  --subject "repo:${GITHUB_OWNER}/${GITHUB_REPO}:ref:refs/heads/${GITHUB_BRANCH}" `
+  --audiences "api://AzureADTokenExchange"
+
+az role assignment create `
+  --role "Container Registry Repository Writer" `
+  --scope "$ACR_ID" `
+  --assignee-object-id "$CICD_PRINCIPAL_ID" `
+  --assignee-principal-type "ServicePrincipal" `
+  --description "GitHub Actions push a ${ACR_NAME}"
+
+az role assignment create `
+  --role "Contributor" `
+  --scope "$RG_ID" `
+  --assignee-object-id "$CICD_PRINCIPAL_ID" `
+  --assignee-principal-type "ServicePrincipal" `
+  --description "GitHub Actions deploy en ${RESOURCE_GROUP}"
+
+$CONDITION_NODE = "( ( !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'}) ) OR ( @Request[Microsoft.ContainerRegistry/registries/repositories:name] StringEqualsIgnoreCase '${APP_NODE}' ) )"
+
+az role assignment create `
+  --role "Container Registry Repository Reader" `
+  --scope "$ACR_ID" `
+  --assignee-object-id "$NODE_PRINCIPAL_ID" `
+  --assignee-principal-type "ServicePrincipal" `
+  --condition "$CONDITION_NODE" `
+  --condition-version "2.0" `
+  --description "Lectura ABAC exclusiva para ${APP_NODE}"
+
+$CONDITION_GO = "( ( !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'}) ) OR ( @Request[Microsoft.ContainerRegistry/registries/repositories:name] StringEqualsIgnoreCase '${APP_GO}' ) )"
+
+az role assignment create `
+  --role "Container Registry Repository Reader" `
+  --scope "$ACR_ID" `
+  --assignee-object-id "$GO_PRINCIPAL_ID" `
+  --assignee-principal-type "ServicePrincipal" `
+  --condition "$CONDITION_GO" `
+  --condition-version "2.0" `
+  --description "Lectura ABAC exclusiva para ${APP_GO}"
+
+$CONDITION_FRONT = "( ( !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'}) ) OR ( @Request[Microsoft.ContainerRegistry/registries/repositories:name] StringEqualsIgnoreCase '${APP_FRONT}' ) )"
+
+az role assignment create `
+  --role "Container Registry Repository Reader" `
+  --scope "$ACR_ID" `
+  --assignee-object-id "$FRONT_PRINCIPAL_ID" `
+  --assignee-principal-type "ServicePrincipal" `
+  --condition "$CONDITION_FRONT" `
+  --condition-version "2.0" `
+  --description "Lectura ABAC exclusiva para ${APP_FRONT}"
+
+
+# ------------------------------------------------------------------------------
+# FASE 5: OBTENER SERVIDOR ACR Y ÚLTIMO TAG (HASH DE COMMIT)
+# ------------------------------------------------------------------------------
+
+$ACR_SERVER = az acr show --name "$ACR_NAME" --resource-group "$RESOURCE_GROUP" --query "loginServer" -o tsv
+
+$NODE_TAG  = az acr repository show-tags --name "$ACR_NAME" --repository "$APP_NODE"  --orderby time_desc --top 1 -o tsv
+$GO_TAG    = az acr repository show-tags --name "$ACR_NAME" --repository "$APP_GO"    --orderby time_desc --top 1 -o tsv
+$FRONT_TAG = az acr repository show-tags --name "$ACR_NAME" --repository "$APP_FRONT" --orderby time_desc --top 1 -o tsv
+
+Write-Host "ACR: $ACR_SERVER | Node: $NODE_TAG | Go: $GO_TAG | Front: $FRONT_TAG"
+
+$NODE_ID  = az identity show --name "$ID_NODE"  --resource-group "$RESOURCE_GROUP" --query "id" -o tsv
+$GO_ID    = az identity show --name "$ID_GO"    --resource-group "$RESOURCE_GROUP" --query "id" -o tsv
+$FRONT_ID = az identity show --name "$ID_FRONT" --resource-group "$RESOURCE_GROUP" --query "id" -o tsv
+
+
+# ------------------------------------------------------------------------------
+# FASE 6: CREACIÓN DE LOS 3 CONTAINER APPS
+# ------------------------------------------------------------------------------
+
+az containerapp create `
+  --name "$APP_NODE" `
+  --resource-group "$RESOURCE_GROUP" `
+  --environment "$ACA_ENV" `
+  --image "${ACR_SERVER}/${APP_NODE}:${NODE_TAG}" `
+  --registry-server "$ACR_SERVER" `
+  --user-assigned "$NODE_ID" `
+  --registry-identity "$NODE_ID" `
+  --ingress "internal" `
+  --target-port 3001 `
+  --cpu 0.25 `
+  --memory 0.5Gi `
+  --min-replicas 0 `
+  --max-replicas 3 `
+  --env-vars NODE_ENV=production PORT=3001 `
+  --tags env=dev app="$APP_NODE"
+
+az containerapp create `
+  --name "$APP_GO" `
+  --resource-group "$RESOURCE_GROUP" `
+  --environment "$ACA_ENV" `
+  --image "${ACR_SERVER}/${APP_GO}:${GO_TAG}" `
+  --registry-server "$ACR_SERVER" `
+  --user-assigned "$GO_ID" `
+  --registry-identity "$GO_ID" `
+  --ingress "external" `
+  --target-port 3000 `
+  --cpu 0.25 `
+  --memory 0.5Gi `
+  --min-replicas 0 `
+  --max-replicas 3 `
+  --secrets `
+    jwt-secret="$JWT_SECRET" `
+    auth-username="$AUTH_USERNAME" `
+    auth-password="$AUTH_PASSWORD" `
+  --env-vars `
+    NODE_API_URL="http://${APP_NODE}" `
+    PORT=3000 `
+    JWT_SECRET="secretref:jwt-secret" `
+    AUTH_USERNAME="secretref:auth-username" `
+    AUTH_PASSWORD="secretref:auth-password" `
+  --tags env=dev app="$APP_GO"
+
+az containerapp create `
+  --name "$APP_FRONT" `
+  --resource-group "$RESOURCE_GROUP" `
+  --environment "$ACA_ENV" `
+  --image "${ACR_SERVER}/${APP_FRONT}:${FRONT_TAG}" `
+  --registry-server "$ACR_SERVER" `
+  --user-assigned "$FRONT_ID" `
+  --registry-identity "$FRONT_ID" `
+  --ingress "external" `
+  --target-port 8080 `
+  --cpu 0.25 `
+  --memory 0.5Gi `
+  --min-replicas 0 `
+  --max-replicas 3 `
+  --env-vars `
+    GO_API_URL="http://${APP_GO}" `
+    PORT=8080 `
+  --tags env=dev app="$APP_FRONT"
+
+
+# ------------------------------------------------------------------------------
+# FASE 7: VERIFICACIÓN Y TROUBLESHOOTING (POWERSHELL)
+# ------------------------------------------------------------------------------
+
+az containerapp list `
+  --resource-group "$RESOURCE_GROUP" `
+  --query "[].{App:name, Estado:properties.runningStatus, Externo:properties.configuration.ingress.external, Puerto:properties.configuration.ingress.targetPort, URL:properties.configuration.ingress.fqdn}" `
+  --output table
+
+az containerapp logs show --name "$APP_GO"    --resource-group "$RESOURCE_GROUP" --type "console" --tail 30
+az containerapp logs show --name "$APP_GO"    --resource-group "$RESOURCE_GROUP" --type "system"  --tail 30
+az containerapp logs show --name "$APP_FRONT" --resource-group "$RESOURCE_GROUP" --type "console" --tail 30
+
