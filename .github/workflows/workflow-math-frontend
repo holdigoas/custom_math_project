@@ -1,0 +1,73 @@
+name: CI/CD Math Frontend
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'math-frontend/**'
+      - '.github/workflows/workflow-math-frontend.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'math-frontend/**'
+      - '.github/workflows/workflow-math-frontend.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Frontend Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: 'math-frontend/package-lock.json'
+
+      - name: Install dependencies & Run tests
+        working-directory: ./math-frontend
+        run: |
+          npm ci
+          npm test
+
+  build-and-deploy:
+    name: Build Image & Deploy to Azure
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login (OIDC Sin Contraseñas)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR via Managed Identity
+        run: az acr login --name mathhdsacr
+
+      - name: Build and push Docker image
+        run: |
+          docker build -t mathhdsacr-gjd3baf5ccckafhe.azurecr.io/math-frontend:${{ github.sha }} ./math-frontend
+          docker push mathhdsacr-gjd3baf5ccckafhe.azurecr.io/math-frontend:${{ github.sha }}
+
+      - name: Deploy to Azure Container Apps
+        run: |
+          az containerapp update \
+            --name math-frontend \
+            --resource-group math_hds_group \
+            --image mathhdsacr-gjd3baf5ccckafhe.azurecr.io/math-frontend:${{ github.sha }}
